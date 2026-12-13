@@ -1,28 +1,27 @@
--- Demo Auth users for local development
-insert into auth.users (id, email, raw_user_meta_data)
-values
-  ('aaaaaaaa-0000-0000-0000-000000000001', 'rohan@mrpl.demo', '{}'),
-  ('aaaaaaaa-0000-0000-0000-000000000002', 'priya@mrpl.demo', '{}'),
-  ('aaaaaaaa-0000-0000-0000-000000000003', 'suresh@mrpl.demo', '{}'),
-  ('aaaaaaaa-0000-0000-0000-000000000004', 'kavya@mrpl.demo', '{}')
+-- Synthetic accounts for a private local demo.
+set search_path = public, extensions;
+
+insert into auth.users (
+  instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+  raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+  confirmation_token, email_change, email_change_token_new, recovery_token,
+  email_change_token_current, reauthentication_token, phone_change, phone_change_token
+)
+select '00000000-0000-0000-0000-000000000000', account.id, 'authenticated', 'authenticated',
+  account.email, crypt('workbench-local-demo', gen_salt('bf')), now(),
+  '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb, now(), now(), '', '', '', '', '', '', '', ''
+from (values
+  ('8d8e6b39-7363-454b-90e1-c0a3c73ba32f'::uuid, 'rohan@mrpl.demo'),
+  ('48a7fdae-8e3e-451a-aca9-d7d6e41db080'::uuid, 'priya@mrpl.demo'),
+  ('192fc5ef-5745-43f3-aae0-2673747159df'::uuid, 'suresh@mrpl.demo'),
+  ('af9dccfa-d9d9-49c3-943d-3562848ba54a'::uuid, 'kavya@mrpl.demo')
+) as account(id, email)
 on conflict (id) do nothing;
 
--- ============================================================
--- seed.sql
--- Realistic demo data for the 3 rehearsed scenarios:
---   1. "Summarize all safety incidents in Unit 3 in the last 6 months"
---   2. "List all SOP violations in Q2 and suggest corrective actions"
---   3. "Generate a checklist for pre-startup safety review"
---
--- HOW TO USE:
--- 1. First create your demo users via Supabase Auth (dashboard, or
---    supabase.auth.admin.createUser via the CLI/API) — you need real
---    auth.users rows before user_profiles can reference them.
--- 2. Copy the UUIDs Supabase generates and paste them into the
---    variables below (replace the placeholder UUIDs).
--- 3. Run this file: supabase db execute -f supabase/seed.sql
---    (or paste into the Supabase SQL Editor)
--- ============================================================
+insert into auth.identities (provider_id, user_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
+select id::text, id, jsonb_build_object('sub', id::text, 'email', email, 'email_verified', true), 'email', now(), now(), now()
+from auth.users where email in ('rohan@mrpl.demo','priya@mrpl.demo','suresh@mrpl.demo','kavya@mrpl.demo')
+on conflict (provider_id, provider) do nothing;
 
 -- ------------------------------------------------------------
 -- Units
@@ -34,15 +33,12 @@ on conflict (id) do nothing;
 
 -- ------------------------------------------------------------
 -- User profiles
--- ⚠️ REPLACE these UUIDs with real auth.users IDs after you create
---    the users in Supabase Auth. These placeholders will fail the
---    foreign key check otherwise.
 -- ------------------------------------------------------------
 insert into user_profiles (id, full_name, role, unit_id) values
-  ('aaaaaaaa-0000-0000-0000-000000000001', 'Rohan Iyer',    'engineer', '11111111-1111-1111-1111-111111111111'),
-  ('aaaaaaaa-0000-0000-0000-000000000002', 'Priya Nair',    'engineer', '22222222-2222-2222-2222-222222222222'),
-  ('aaaaaaaa-0000-0000-0000-000000000003', 'Suresh Menon',  'manager',  '11111111-1111-1111-1111-111111111111'),
-  ('aaaaaaaa-0000-0000-0000-000000000004', 'Kavya Das',     'manager',  '22222222-2222-2222-2222-222222222222')
+  ('8d8e6b39-7363-454b-90e1-c0a3c73ba32f', 'Rohan Iyer',    'engineer', '11111111-1111-1111-1111-111111111111'),
+  ('48a7fdae-8e3e-451a-aca9-d7d6e41db080', 'Priya Nair',    'engineer', '22222222-2222-2222-2222-222222222222'),
+  ('192fc5ef-5745-43f3-aae0-2673747159df', 'Suresh Menon',  'manager',  '11111111-1111-1111-1111-111111111111'),
+  ('af9dccfa-d9d9-49c3-943d-3562848ba54a', 'Kavya Das',     'manager',  '22222222-2222-2222-2222-222222222222')
 on conflict (id) do nothing;
 
 -- ------------------------------------------------------------
@@ -52,32 +48,32 @@ on conflict (id) do nothing;
 insert into incidents (unit_id, title, description, severity, occurred_at, reported_by) values
   ('11111111-1111-1111-1111-111111111111', 'Minor steam leak near Reactor 2',
    'Small steam leak detected at flange joint on Reactor 2 during routine inspection. Isolated and repaired within 2 hours.',
-   'low', now() - interval '5 months', 'aaaaaaaa-0000-0000-0000-000000000001'),
+   'low', now() - interval '5 months', '8d8e6b39-7363-454b-90e1-c0a3c73ba32f'),
 
   ('11111111-1111-1111-1111-111111111111', 'Pressure gauge malfunction, Line 4',
    'Pressure gauge on Line 4 showed erratic readings during shift changeover. Replaced faulty sensor, no product loss.',
-   'medium', now() - interval '4 months', 'aaaaaaaa-0000-0000-0000-000000000001'),
+   'medium', now() - interval '4 months', '8d8e6b39-7363-454b-90e1-c0a3c73ba32f'),
 
   ('11111111-1111-1111-1111-111111111111', 'Near-miss: forklift collision risk',
    'Forklift operator narrowly avoided collision with pedestrian near loading bay due to blind corner. No injuries. Signage added.',
-   'medium', now() - interval '3 months', 'aaaaaaaa-0000-0000-0000-000000000001'),
+   'medium', now() - interval '3 months', '8d8e6b39-7363-454b-90e1-c0a3c73ba32f'),
 
   ('11111111-1111-1111-1111-111111111111', 'Fire alarm false trigger, Control Room',
    'Smoke detector triggered false alarm due to dust accumulation. Evacuation drill completed in 4 minutes.',
-   'low', now() - interval '2 months', 'aaaaaaaa-0000-0000-0000-000000000001'),
+   'low', now() - interval '2 months', '8d8e6b39-7363-454b-90e1-c0a3c73ba32f'),
 
   ('11111111-1111-1111-1111-111111111111', 'Chemical spill, Storage Bay 2',
    'Small quantity of catalyst solution spilled during transfer. Contained per SOP, no exposure reported. Incident under review for procedural gaps.',
-   'high', now() - interval '1 months', 'aaaaaaaa-0000-0000-0000-000000000001'),
+   'high', now() - interval '1 months', '8d8e6b39-7363-454b-90e1-c0a3c73ba32f'),
 
   ('11111111-1111-1111-1111-111111111111', 'Unplanned shutdown, Compressor Unit',
    'Compressor tripped due to high vibration reading. Root cause traced to bearing wear. Unit restarted after 6-hour maintenance window.',
-   'critical', now() - interval '10 days', 'aaaaaaaa-0000-0000-0000-000000000001'),
+   'critical', now() - interval '10 days', '8d8e6b39-7363-454b-90e1-c0a3c73ba32f'),
 
   -- A couple in Unit 5 too, so unit-filtering is demonstrably working
   ('22222222-2222-2222-2222-222222222222', 'Routine valve inspection flag',
    'Valve V-22 showed minor corrosion during scheduled inspection. Scheduled for replacement next maintenance cycle.',
-   'low', now() - interval '3 months', 'aaaaaaaa-0000-0000-0000-000000000002');
+   'low', now() - interval '3 months', '48a7fdae-8e3e-451a-aca9-d7d6e41db080');
 
 -- ------------------------------------------------------------
 -- SOP violations — Q2 2026, mixed statuses, so "list Q2 violations
@@ -118,4 +114,4 @@ insert into checklists (unit_id, checklist_type, items, generated_by) values
      {"item": "Verify all personnel briefed on startup sequence", "checked": true, "notes": ""},
      {"item": "Confirm no open SOP violations for this unit", "checked": false, "notes": "SOP-09.1 still in_progress — flag to shift manager"}
    ]'::jsonb,
-   'aaaaaaaa-0000-0000-0000-000000000003');
+   '192fc5ef-5745-43f3-aae0-2673747159df');
