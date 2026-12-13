@@ -14,7 +14,7 @@ The Next.js frontend signs in through local Supabase Auth and sends the user's a
 
 Install Python 3.12, Node.js 24, the Supabase CLI, Docker and Ollama. On Windows, start Docker Desktop and confirm `docker info` shows a Server section.
 
-From this repository's root, start local Supabase and download the two Ollama models. Start `ollama serve` in a separate terminal if Ollama is stopped.
+From this repository's root, start local Supabase and download the two Ollama models. Start `ollama serve` in a separate terminal if Ollama is stopped. The CPU smoke test used `OLLAMA_NO_CLOUD=true`, `OLLAMA_MAX_LOADED_MODELS=1`, and `OLLAMA_NUM_PARALLEL=1` in the Ollama server environment. Set these values before starting Ollama to reproduce that test profile.
 
 ```bash
 supabase start
