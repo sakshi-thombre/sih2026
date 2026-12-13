@@ -8,7 +8,7 @@ The Next.js frontend signs in through local Supabase Auth and sends the user's a
 
 ## Interactive sample site
 
-The [`gh-pages` branch](https://github.com/sakshi-thombre/sih2026/tree/gh-pages) contains the browser demo. The sample site uses fictional data and simulated reports. Try the sample workflow and switch between demo units to explore the UI.
+[Open the live interactive demo](https://sakshi-thombre.github.io/sih2026/). It is published from the [`gh-pages` branch](https://github.com/sakshi-thombre/sih2026/tree/gh-pages). The sample site uses fictional data and simulated reports. Try the sample workflow and switch between demo units to explore the UI.
 
 ## Run the private local demo
 
