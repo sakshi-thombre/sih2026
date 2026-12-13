@@ -3,7 +3,7 @@ import '@fontsource-variable/manrope';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Sovereign AI Workbench',
+  title: 'Sovereign On-Premise Agentic AI Workbench',
   description: 'On-premise document search and agent-assisted reporting.',
 };
 
