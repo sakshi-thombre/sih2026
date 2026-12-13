@@ -66,16 +66,15 @@ async def execute_run(
     executed twice and a cancelled run can never be overwritten by a
     late-arriving result — see app.runs.store for the exact guarantee.
     """
-    started = await run_store.compare_and_set_status(run_id, RunStatus.QUEUED, RunStatus.RUNNING)
-    if not started:
-        logger.warning("run_execution_skipped_not_queued", extra={"run_id": run_id})
-        return
-
     run = await run_store.get(run_id)
     if run is None:
         return
     run.started_at = datetime.now(timezone.utc)
-    await run_store.update(run)
+    if not await run_store.compare_and_set_status(
+        run_id, RunStatus.QUEUED, RunStatus.RUNNING, snapshot=run
+    ):
+        logger.warning("run_execution_skipped_not_queued", extra={"run_id": run_id})
+        return
     await _record(action_store, run_id, "run_started")
 
     request = AgentRunRequest(
@@ -87,44 +86,27 @@ async def execute_run(
         context=run.context,
     )
 
+    final_status = RunStatus.FAILED
+    metadata: dict = {}
     try:
         result = await agent_client.run(request)
     except (ServiceUnavailableError, UpstreamServiceError) as exc:
-        if await run_store.compare_and_set_status(run_id, RunStatus.RUNNING, RunStatus.FAILED):
-            failed_run = await run_store.get(run_id)
-            if failed_run is not None:
-                failed_run.completed_at = datetime.now(timezone.utc)
-                failed_run.error_code = getattr(exc, "code", "internal_error")
-                failed_run.error_message = "Agent service call failed"
-                await run_store.update(failed_run)
-                await _record(action_store, run_id, "run_failed", {"error_code": failed_run.error_code})
-        return
-
-    if result.status == "failed":
-        if await run_store.compare_and_set_status(run_id, RunStatus.RUNNING, RunStatus.FAILED):
-            failed_run = await run_store.get(run_id)
-            if failed_run is not None:
-                failed_run.completed_at = datetime.now(timezone.utc)
-                failed_run.error_message = result.error_message or "Agent service reported failure"
-                await run_store.update(failed_run)
-                await _record(action_store, run_id, "run_failed", {})
-        return
-
-    if await run_store.compare_and_set_status(run_id, RunStatus.RUNNING, RunStatus.COMPLETED):
-        completed_run = await run_store.get(run_id)
-        if completed_run is not None:
-            completed_run.completed_at = datetime.now(timezone.utc)
-            completed_run.answer = result.answer
-            completed_run.plan_summary = result.plan_summary
-            completed_run.tools_used = result.tools_used
-            completed_run.sources = result.sources
-            await run_store.update(completed_run)
-            await _record(
-                action_store,
-                run_id,
-                "run_completed",
-                {"tools_used": result.tools_used, "source_count": len(result.sources)},
-            )
+        run.error_code = getattr(exc, "code", "internal_error")
+        run.error_message = "Agent service call failed"
+        metadata = {"error_code": run.error_code}
+    else:
+        if result.status == "failed":
+            run.error_message = result.error_message or "Agent service reported failure"
+        else:
+            final_status = RunStatus.COMPLETED
+            run.answer = result.answer
+            run.plan_summary = result.plan_summary
+            run.tools_used = result.tools_used
+            run.sources = result.sources
+            metadata = {"tools_used": result.tools_used, "source_count": len(result.sources)}
+    run.completed_at = datetime.now(timezone.utc)
+    if await run_store.compare_and_set_status(run_id, RunStatus.RUNNING, final_status, snapshot=run):
+        await _record(action_store, run_id, f"run_{final_status.value}", metadata)
 
 
 async def get_run(run_id: str, run_store: RunStore) -> AgentRun:

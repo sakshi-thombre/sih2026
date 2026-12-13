@@ -12,13 +12,9 @@ Two distinct clients, deliberately kept separate:
   reimplementing it. Not cached: unlike app.api.deps's provider
   singletons, the identity differs on every request.
 
-- `get_service_db`: a singleton authenticated with the service-role
-  key, which bypasses RLS entirely. Its only sanctioned use is the one
-  endpoint Person C's agent service calls
-  (POST /api/v1/agent/tools/execute) where there is no end-user JWT to
-  scope by — that request is authenticated via
-  `app.api.deps.verify_internal_service` instead. Never wire this into
-  a route the frontend calls.
+- `get_service_db`: privileged backend client for run/audit writes and
+  internal tool execution. User-facing reads use the caller-scoped client.
+
 """
 
 from functools import lru_cache
@@ -58,8 +54,7 @@ def get_db(token: str = Depends(get_bearer_token)) -> AsyncClient:
 
 @lru_cache
 def get_service_db() -> AsyncClient:
-    """Service-role Supabase client. See module docstring — do not use
-    this for anything reachable from a normal user request."""
+    """Privileged client for backend-owned writes and internal tool calls."""
     if not settings.supabase_url or not settings.supabase_service_role_key:
         raise ServiceUnavailableError(
             "Supabase service-role access is not configured (supabase_url/supabase_service_role_key)"

@@ -1,210 +1,191 @@
-"""Real HTTP integration test for the backend <-> agent-service boundary.
+"""Exercise the real backend and agent HTTP paths with synthetic model responses."""
 
-The test starts the real backend FastAPI app and the real agent-service FastAPI
-app as separate HTTP servers. Ollama is replaced by a tiny local HTTP stub so
-the test is deterministic, but the /agent/run -> /api/v1/agent/tools/execute
-hop is exercised over actual HTTP.
-"""
-
+import json
 import os
 import socket
 import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
 import pytest
 import uvicorn
-from fastapi import FastAPI
-from pydantic import BaseModel
+from fastapi import FastAPI, Header
 
-from app.main import app as backend_app
-from app.api.deps import get_service_action_store, get_service_run_store, get_tool_registry
-from app.runs.models import AgentRun, RunStatus
+from app.api import deps
+from app.clients.agent_client import HttpAgentClient
+from app.core.config import settings
+from app.core.exceptions import UnauthorizedError
+from app.main import app
+from app.rag.embeddings import OllamaEmbeddingProvider
+from app.rag.retriever import VectorStoreRetriever
+from app.rag.vector_store import LocalVectorStore
 from app.runs.store import InMemoryActionStore, InMemoryRunStore
-from app.tools.base import Tool, ToolRegistry, ToolResult
+from app.tools.base import ToolRegistry
+from app.tools.document_search_tool import DocumentSearchTool
+from app.tools.report_generator_tool import ReportGeneratorTool
+
+REPO = Path(__file__).resolve().parents[3]
+UNIT_3 = "11111111-1111-1111-1111-111111111111"
+UNIT_5 = "22222222-2222-2222-2222-222222222222"
+TOKEN = "local-integration-token"
+OWNER = "The follow-up owner is the Unit 3 instrument lead."
 
 
-class EchoInput(BaseModel):
-    query: str
+def free_port() -> int:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return listener.getsockname()[1]
 
 
-class EchoTool(Tool):
-    name = "echo"
-    description = "echo test input"
-    input_schema = EchoInput
-    required_role = None
-
-    async def run(self, input_data: BaseModel, *, caller: dict[str, str]) -> ToolResult:
-        return ToolResult(success=True, data=[{"echo": input_data.query, "unit_id": caller["unit_id"]}])
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
-def _start_uvicorn(app, port: int) -> tuple[uvicorn.Server, threading.Thread]:
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    deadline = time.time() + 10
-    while time.time() < deadline:
+def wait_for_port(port: int) -> None:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                return server, thread
+                return
         except OSError:
             time.sleep(0.05)
     raise RuntimeError(f"Server on port {port} did not start")
 
 
-def _ollama_stub() -> FastAPI:
-    app = FastAPI()
-    calls = {"count": 0}
+@contextmanager
+def serve(application: FastAPI):
+    port = free_port()
+    server = uvicorn.Server(uvicorn.Config(application, host="127.0.0.1", port=port, log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        wait_for_port(port)
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
 
-    @app.post("/api/generate")
+
+@contextmanager
+def serve_agent(port: int, backend_url: str, ollama_url: str):
+    directory = REPO / "agent-service"
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(directory),
+        "BACKEND_BASE_URL": backend_url,
+        "INTERNAL_SERVICE_TOKEN": TOKEN,
+        "OLLAMA_BASE_URL": ollama_url,
+        "OLLAMA_MODEL": "integration-test",
+    }
+    with subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=directory, env=env,
+    ) as process:
+        try:
+            wait_for_port(port)
+            yield
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+
+def ollama_stub() -> FastAPI:
+    stub = FastAPI()
+
+    @stub.post("/api/embed")
+    async def embed(body: dict):
+        return {"embeddings": [[1.0, 0.0] for _ in body["input"]]}
+
+    @stub.post("/api/generate")
     async def generate(body: dict):
-        calls["count"] += 1
-        prompt = body.get("prompt", "")
-        # FINAL_ANSWER_PROMPT (agent-service/app/prompts.py) has no literal
-        # "FINAL ANSWER" text — it's only ever referred to in lowercase —
-        # but it does uniquely include a "TOOL RESULTS:" header that
-        # PLANNER_PROMPT never has, so that's the reliable way to tell the
-        # two Ollama calls apart from this stub.
+        prompt = body["prompt"]
         if "TOOL RESULTS" in prompt:
-            response = "Integration test answer"
-        else:
-            response = '{"steps":[{"step":1,"tool":"echo","description":"hello integration"}]}'
-        return {"response": response}
+            count = prompt.count(OWNER)
+            if "Unit 5 access check" in prompt:
+                assert count == 0
+                return {"response": "No source is available in your unit."}
+            assert count == 1
+            return {"response": "Ticket M-204 is assigned to the Unit 3 instrument lead (unit-3-shift-note.txt)."}
+        assert body["format"]["properties"]["steps"]["type"] == "array"
+        return {"response": json.dumps({"steps": [
+            {"step": 1, "tool": "document_search", "description": "Find ticket M-204"},
+            {"step": 2, "tool": "report_generator", "description": "Summarize the matching records"},
+        ]})}
 
-    return app
+    return stub
+
+
+def authenticated_user(authorization: str | None = Header(default=None)) -> dict[str, str]:
+    accounts = {"Bearer rohan": ("rohan", UNIT_3), "Bearer priya": ("priya", UNIT_5)}
+    if authorization not in accounts:
+        raise UnauthorizedError("Missing test account")
+    user_id, unit_id = accounts[authorization]
+    return {"user_id": user_id, "role": "engineer", "unit_id": unit_id}
+
+
+def finished_report(client: httpx.Client, task: str) -> dict:
+    start = client.post("/agent/runs", json={"task": task})
+    assert start.status_code == 202, start.text
+    run_id = start.json()["run_id"]
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        result = client.get(f"/agent/runs/{run_id}")
+        result.raise_for_status()
+        report = result.json()
+        if report["status"] in {"failed", "completed", "cancelled"}:
+            assert report["status"] == "completed", report
+            return report
+        time.sleep(0.05)
+    pytest.fail(f"Run {run_id} did not finish")
 
 
 @pytest.mark.integration
-def test_agent_run_reaches_real_backend_tool_gateway(tmp_path: Path) -> None:
-    run_store = InMemoryRunStore()
-    action_store = InMemoryActionStore()
-    registry = ToolRegistry()
-    registry.register(EchoTool())
+def test_document_to_report_enforces_unit_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runs, actions = InMemoryRunStore(), InMemoryActionStore()
+    vectors = LocalVectorStore(str(tmp_path))
+    agent_port = free_port()
+    monkeypatch.setattr(settings, "internal_service_token", TOKEN)
+    with serve(ollama_stub()) as ollama_url:
+        embeds = OllamaEmbeddingProvider(ollama_url, "integration-test")
+        registry = ToolRegistry()
+        registry.register(DocumentSearchTool(VectorStoreRetriever(vectors, embeds)))
+        registry.register(ReportGeneratorTool())
+        for original, override in {
+            deps.get_current_user: authenticated_user,
+            deps.get_run_store: lambda: runs,
+            deps.get_action_store: lambda: actions,
+            deps.get_service_run_store: lambda: runs,
+            deps.get_service_action_store: lambda: actions,
+            deps.get_vector_store: lambda: vectors,
+            deps.get_embedding_provider: lambda: embeds,
+            deps.get_tool_registry: lambda: registry,
+            deps.get_agent_client: lambda: HttpAgentClient(
+                f"http://127.0.0.1:{agent_port}", timeout_seconds=10, internal_service_token=TOKEN
+            ),
+        }.items():
+            monkeypatch.setitem(app.dependency_overrides, original, override)
 
-    # Seed the exact run the agent service will execute. The backend tool
-    # gateway derives caller identity from this trusted persisted run.
-    run = AgentRun(
-        run_id="integration-run",
-        request_id="integration-request",
-        user_id="integration-user",
-        role="engineer",
-        unit_id="unit-a",
-        task="exercise backend tool gateway",
-        context={"source": "pytest"},
-        status=RunStatus.RUNNING,
-    )
+        with serve(app) as backend_url, serve_agent(agent_port, backend_url, ollama_url):
+            with httpx.Client(base_url=f"{backend_url}/api/v1", trust_env=False) as client:
+                assert client.post("/documents/search", json={"query": "M-204"}).status_code == 401
+                client.headers["Authorization"] = "Bearer rohan"
+                sample = REPO / "frontend/public/demo/unit-3-shift-note.txt"
+                response = client.post("/documents/upload", files={"file": (sample.name, sample.read_bytes(), "text/plain")})
+                assert response.status_code == 200, response.text
+                assert client.post("/documents/search", json={"query": "M-204"}).json()["results"][0]["filename"] == sample.name
+                report = finished_report(client, "Identify the follow-up owner for ticket M-204.")
+                assert report["sources"][0]["filename"] == sample.name
+                assert report["sources"][0]["unit_id"] == UNIT_3
+                assert report["tools_used"] == ["document_search", "report_generator"]
+                assert "instrument lead" in report["answer"]
+                audit = client.get(f"/agent/runs/{report['run_id']}/actions").json()["actions"]
+                assert "tool_completed" in [entry["event_type"] for entry in audit]
 
-    async def seed() -> None:
-        await run_store.create(run)
-
-    import asyncio
-    asyncio.run(seed())
-
-    backend_app.dependency_overrides[get_service_run_store] = lambda: run_store
-    backend_app.dependency_overrides[get_service_action_store] = lambda: action_store
-    backend_app.dependency_overrides[get_tool_registry] = lambda: registry
-
-    backend_port = _free_port()
-    ollama_port = _free_port()
-    backend_server, _ = _start_uvicorn(backend_app, backend_port)
-    ollama_server, _ = _start_uvicorn(_ollama_stub(), ollama_port)
-
-    env = os.environ.copy()
-    env.update(
-        {
-            "PYTHONPATH": str(Path(__file__).parents[3] / "agent-service"),
-            "BACKEND_BASE_URL": f"http://127.0.0.1:{backend_port}",
-            "INTERNAL_SERVICE_TOKEN": "integration-secret",
-            "OLLAMA_BASE_URL": f"http://127.0.0.1:{ollama_port}",
-            "OLLAMA_MODEL": "integration-test",
-        }
-    )
-
-    # The backend test app enforces the same token that the agent service sends.
-    from app.core.config import settings
-    original_token = settings.internal_service_token
-    settings.internal_service_token = "integration-secret"
-
-    try:
-        agent_dir = Path(__file__).parents[3] / "agent-service"
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(_free_port())],
-            cwd=agent_dir,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        # Discover the actual port from the command by replacing the process
-        # command above with a known free port would be more complex; restart
-        # with an explicitly reserved port.
-        proc.terminate()
-        proc.wait(timeout=5)
-
-        agent_port = _free_port()
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(agent_port)],
-            cwd=agent_dir,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        deadline = time.time() + 10
-        while time.time() < deadline:
-            try:
-                with socket.create_connection(("127.0.0.1", agent_port), timeout=0.2):
-                    break
-            except OSError:
-                time.sleep(0.05)
-        else:
-            stdout, stderr = proc.communicate(timeout=1)
-            raise AssertionError(f"agent service failed to start: {stdout}\n{stderr}")
-
-        response = httpx.post(
-            f"http://127.0.0.1:{agent_port}/agent/run",
-            headers={"X-Internal-Service-Token": "integration-secret"},
-            json={
-                "run_id": "integration-run",
-                "request_id": "integration-request",
-                "user_id": "integration-user",
-                "role": "engineer",
-                "task": "exercise backend tool gateway",
-                "context": {"unit": "unit-a"},
-            },
-            timeout=20,
-        )
-        assert response.status_code == 200, response.text
-        body = response.json()
-        assert body["status"] == "completed"
-        assert body["answer"] == "Integration test answer"
-        assert body["tools_used"] == ["echo"]
-
-        # This action is written by the REAL backend /tools/execute endpoint.
-        actions = asyncio.run(action_store.list_for_run("integration-run"))
-        assert any(
-            action.event_type == "tool_completed"
-            and action.metadata.get("tool_name") == "echo"
-            for action in actions
-        )
-    finally:
-        if "proc" in locals():
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-        settings.internal_service_token = original_token
-        backend_app.dependency_overrides.clear()
-        backend_server.should_exit = True
-        ollama_server.should_exit = True
+                client.headers["Authorization"] = "Bearer priya"
+                assert client.post("/documents/search", json={"query": "M-204"}).json()["results"] == []
+                isolated = finished_report(client, "Unit 5 access check: identify the owner of M-204.")
+                assert isolated["sources"] == []
+                assert isolated["answer"] == "No source is available in your unit."

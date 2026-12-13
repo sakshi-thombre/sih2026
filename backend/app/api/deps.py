@@ -17,6 +17,7 @@ from functools import lru_cache
 
 from fastapi import Depends, Header
 from supabase import AsyncClient
+from supabase_auth.errors import AuthApiError, AuthInvalidJwtError, AuthSessionMissingError
 
 from app.clients.agent_client import AgentClient, HttpAgentClient
 from app.core.config import Settings, settings
@@ -97,8 +98,14 @@ async def get_current_user(
     """
     try:
         auth_response = await db.auth.get_user(token)
-    except Exception as exc:
+    except AuthApiError as exc:
+        if exc.status < 500 and exc.status not in (0, 429):
+            raise UnauthorizedError("Invalid or expired authentication token") from exc
+        raise ServiceUnavailableError("Supabase Auth is temporarily unavailable") from exc
+    except (AuthInvalidJwtError, AuthSessionMissingError) as exc:
         raise UnauthorizedError("Invalid or expired authentication token") from exc
+    except Exception as exc:
+        raise ServiceUnavailableError("Supabase Auth is temporarily unavailable") from exc
 
     user = auth_response.user if auth_response is not None else None
     if user is None:
@@ -138,19 +145,18 @@ def get_agent_client() -> AgentClient:
     )
 
 
-def get_run_store(db: AsyncClient = Depends(get_db)) -> RunStore:
-    """Supabase-backed store for agent runs, scoped to the calling
-    user's own JWT so the `agent_action_logs` RLS policies (own row, or
-    manager) enforce who can read/update which run. Not cached — unlike
-    `get_llm_provider`, `db` differs per request/per user."""
-    return SupabaseRunStore(db)
+def get_run_store(
+    db: AsyncClient = Depends(get_db), writer: AsyncClient = Depends(get_service_db)
+) -> RunStore:
+    """Read with the caller's RLS scope. Only the backend writes run state."""
+    return SupabaseRunStore(db, writer=writer)
 
 
-def get_action_store(db: AsyncClient = Depends(get_db)) -> ActionStore:
-    """Supabase-backed store for run action/audit records, backing
-    GET /api/v1/agent/runs/{run_id}/actions. Same per-request, user-
-    scoped client as `get_run_store`."""
-    return SupabaseActionStore(db)
+def get_action_store(
+    db: AsyncClient = Depends(get_db), writer: AsyncClient = Depends(get_service_db)
+) -> ActionStore:
+    """Read with the caller's RLS scope. Only the backend writes audit events."""
+    return SupabaseActionStore(db, writer=writer)
 
 
 def get_service_run_store(db: AsyncClient = Depends(get_service_db)) -> RunStore:

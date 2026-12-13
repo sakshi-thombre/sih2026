@@ -24,7 +24,7 @@ class RunStore(ABC):
 
     @abstractmethod
     async def compare_and_set_status(
-        self, run_id: str, expected: RunStatus, new: RunStatus
+        self, run_id: str, expected: RunStatus, new: RunStatus, *, snapshot: AgentRun | None = None
     ) -> bool:
         """Atomically transitions `run_id` from `expected` to `new`.
         Returns False (no-op) if the run's current status isn't
@@ -66,13 +66,16 @@ class InMemoryRunStore(RunStore):
             return run.model_copy(deep=True) if run is not None else None
 
     async def compare_and_set_status(
-        self, run_id: str, expected: RunStatus, new: RunStatus
+        self, run_id: str, expected: RunStatus, new: RunStatus, *, snapshot: AgentRun | None = None
     ) -> bool:
         async with self._lock:
             run = self._runs.get(run_id)
             if run is None or run.status != expected:
                 return False
-            run.status = new
+            if snapshot is None:
+                run.status = new
+            else:
+                self._runs[run_id] = snapshot.model_copy(deep=True, update={"status": new})
             return True
 
     async def update(self, run: AgentRun) -> None:

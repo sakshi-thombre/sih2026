@@ -1,38 +1,37 @@
-import os
-import httpx
-from dotenv import load_dotenv
+from typing import Any
 
-load_dotenv()
+import httpx
+
+from app.config import settings
 
 
 class OllamaClient:
-    def __init__(self):
-        self.base_url = os.getenv(
-            "OLLAMA_BASE_URL",
-            "http://localhost:11434"
-        )
+    def __init__(self) -> None:
+        self.base_url = settings.ollama_base_url.rstrip("/")
+        self.model = settings.ollama_model
+        self.timeout = settings.ollama_timeout_seconds
 
-        self.model = os.getenv(
-            "OLLAMA_MODEL",
-            "qwen3:8b"
-        )
-
-    async def generate(self, prompt: str) -> str:
+    async def generate(self, prompt: str, *, schema: dict[str, Any] | None = None) -> str:
         payload = {
             "model": self.model,
             "prompt": prompt,
             "stream": False,
-	    "think": False		
+            "think": False,
+            "options": {"temperature": 0, "num_predict": 384},
         }
-
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            response = await client.post(
-                f"{self.base_url}/api/generate",
-                json=payload
-            )
-
-            response.raise_for_status()
-
-            data = response.json()
-
-            return data["response"]
+        if schema is not None:
+            payload["format"] = schema
+        async with httpx.AsyncClient(timeout=self.timeout, trust_env=False) as client:
+            try:
+                response = await client.post(f"{self.base_url}/api/generate", json=payload)
+                response.raise_for_status()
+            except httpx.TimeoutException as exc:
+                raise RuntimeError("Local Ollama inference timed out.") from exc
+            except httpx.HTTPStatusError as exc:
+                raise RuntimeError(f"Local Ollama inference failed (HTTP {exc.response.status_code}).") from exc
+            except httpx.RequestError as exc:
+                raise RuntimeError("Could not reach the local Ollama service.") from exc
+        answer = response.json()["response"].strip()
+        if not answer:
+            raise RuntimeError("The local model returned an empty response.")
+        return answer

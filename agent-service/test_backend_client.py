@@ -80,7 +80,7 @@ async def test_agent_context_is_included_in_planner_prompt(monkeypatch: pytest.M
     captured = {}
 
     class FakeLLM:
-        async def generate(self, prompt: str) -> str:
+        async def generate(self, prompt: str, *, schema: dict) -> str:
             captured["prompt"] = prompt
             return '{"steps": [{"step": 1, "tool": "document_search", "description": "Find relevant documents"}]}'
 

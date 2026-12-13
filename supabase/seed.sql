@@ -1,28 +1,27 @@
--- Demo Auth users for local development
-insert into auth.users (id, email, raw_user_meta_data)
-values
-  ('8d8e6b39-7363-454b-90e1-c0a3c73ba32f', 'rohan@mrpl.demo', '{}'),
-  ('48a7fdae-8e3e-451a-aca9-d7d6e41db080', 'priya@mrpl.demo', '{}'),
-  ('192fc5ef-5745-43f3-aae0-2673747159df', 'suresh@mrpl.demo', '{}'),
-  ('af9dccfa-d9d9-49c3-943d-3562848ba54a', 'kavya@mrpl.demo', '{}')
+-- Synthetic accounts for a private local demo.
+set search_path = public, extensions;
+
+insert into auth.users (
+  instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+  raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+  confirmation_token, email_change, email_change_token_new, recovery_token,
+  email_change_token_current, reauthentication_token, phone_change, phone_change_token
+)
+select '00000000-0000-0000-0000-000000000000', account.id, 'authenticated', 'authenticated',
+  account.email, crypt('workbench-local-demo', gen_salt('bf')), now(),
+  '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb, now(), now(), '', '', '', '', '', '', '', ''
+from (values
+  ('8d8e6b39-7363-454b-90e1-c0a3c73ba32f'::uuid, 'rohan@mrpl.demo'),
+  ('48a7fdae-8e3e-451a-aca9-d7d6e41db080'::uuid, 'priya@mrpl.demo'),
+  ('192fc5ef-5745-43f3-aae0-2673747159df'::uuid, 'suresh@mrpl.demo'),
+  ('af9dccfa-d9d9-49c3-943d-3562848ba54a'::uuid, 'kavya@mrpl.demo')
+) as account(id, email)
 on conflict (id) do nothing;
 
--- ============================================================
--- seed.sql
--- Realistic demo data for the 3 rehearsed scenarios:
---   1. "Summarize all safety incidents in Unit 3 in the last 6 months"
---   2. "List all SOP violations in Q2 and suggest corrective actions"
---   3. "Generate a checklist for pre-startup safety review"
---
--- HOW TO USE:
--- 1. First create your demo users via Supabase Auth (dashboard, or
---    supabase.auth.admin.createUser via the CLI/API) — you need real
---    auth.users rows before user_profiles can reference them.
--- 2. Copy the UUIDs Supabase generates and paste them into the
---    variables below (replace the placeholder UUIDs).
--- 3. Run this file: supabase db execute -f supabase/seed.sql
---    (or paste into the Supabase SQL Editor)
--- ============================================================
+insert into auth.identities (provider_id, user_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
+select id::text, id, jsonb_build_object('sub', id::text, 'email', email, 'email_verified', true), 'email', now(), now(), now()
+from auth.users where email in ('rohan@mrpl.demo','priya@mrpl.demo','suresh@mrpl.demo','kavya@mrpl.demo')
+on conflict (provider_id, provider) do nothing;
 
 -- ------------------------------------------------------------
 -- Units
@@ -34,9 +33,6 @@ on conflict (id) do nothing;
 
 -- ------------------------------------------------------------
 -- User profiles
--- ⚠️ REPLACE these UUIDs with real auth.users IDs after you create
---    the users in Supabase Auth. These placeholders will fail the
---    foreign key check otherwise.
 -- ------------------------------------------------------------
 insert into user_profiles (id, full_name, role, unit_id) values
   ('8d8e6b39-7363-454b-90e1-c0a3c73ba32f', 'Rohan Iyer',    'engineer', '11111111-1111-1111-1111-111111111111'),

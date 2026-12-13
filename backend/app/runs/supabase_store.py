@@ -32,7 +32,7 @@ def _row_to_run(row: dict[str, Any]) -> AgentRun:
         run_id=row["id"],
         request_id=row.get("request_id") or row["id"],
         user_id=row["user_id"],
-        role=row["role"],
+        role=row.get("role") or "",
         unit_id=row.get("unit_id") or "",
         task=row.get("task_input") or "",
         context=row.get("context") or {},
@@ -84,13 +84,14 @@ async def _execute(builder: Any) -> Any:
 
 
 class SupabaseRunStore(RunStore):
-    def __init__(self, client: AsyncClient) -> None:
+    def __init__(self, client: AsyncClient, *, writer: AsyncClient | None = None) -> None:
         self._client = client
+        self._writer = writer if writer is not None else client
 
     async def create(self, run: AgentRun) -> None:
         row = _run_to_row(run)
         row["id"] = run.run_id
-        await _execute(self._client.table(_TABLE).insert(row))
+        await _execute(self._writer.table(_TABLE).insert(row))
 
     async def get(self, run_id: str) -> AgentRun | None:
         response = await _execute(
@@ -101,11 +102,13 @@ class SupabaseRunStore(RunStore):
         return _row_to_run(response.data)
 
     async def compare_and_set_status(
-        self, run_id: str, expected: RunStatus, new: RunStatus
+        self, run_id: str, expected: RunStatus, new: RunStatus, *, snapshot: AgentRun | None = None
     ) -> bool:
+        row = _run_to_row(snapshot) if snapshot is not None else {}
+        row["status"] = new.value
         response = await _execute(
-            self._client.table(_TABLE)
-            .update({"status": new.value})
+            self._writer.table(_TABLE)
+            .update(row)
             .eq("id", run_id)
             .eq("status", expected.value)
         )
@@ -114,12 +117,13 @@ class SupabaseRunStore(RunStore):
     async def update(self, run: AgentRun) -> None:
         row = _run_to_row(run)
         row.pop("status")  # status only ever changes via compare_and_set_status
-        await _execute(self._client.table(_TABLE).update(row).eq("id", run.run_id))
+        await _execute(self._writer.table(_TABLE).update(row).eq("id", run.run_id))
 
 
 class SupabaseActionStore(ActionStore):
-    def __init__(self, client: AsyncClient) -> None:
+    def __init__(self, client: AsyncClient, *, writer: AsyncClient | None = None) -> None:
         self._client = client
+        self._writer = writer if writer is not None else client
 
     async def add(self, action: RunAction) -> None:
         # A single atomic UPDATE ... SET actions = actions || jsonb(...),
@@ -127,7 +131,7 @@ class SupabaseActionStore(ActionStore):
         # read-modify-write here, so concurrent tool calls against the
         # same run can't silently drop each other's action records.
         await _execute(
-            self._client.rpc(
+            self._writer.rpc(
                 "append_agent_action",
                 {
                     "p_run_id": action.run_id,

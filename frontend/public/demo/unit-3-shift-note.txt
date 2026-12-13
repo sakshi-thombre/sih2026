@@ -1,0 +1,9 @@
+Unit 3 shift handover
+Fictional training record
+
+Reference: U3-HO-042
+An unreliable pressure gauge was flagged on Line 4 during shift handover.
+Maintenance logged ticket M-204 to replace the gauge. The follow-up owner is the Unit 3 instrument lead.
+The sensor replacement is scheduled for Tuesday. The shift note contains no verification that the work has been completed.
+
+For the morning review, check the status of ticket M-204 and record who verified the replacement.

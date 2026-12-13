@@ -1,6 +1,8 @@
 import json
 from typing import Any
 
+from pydantic import ValidationError
+
 from app.backend_client import BackendToolClient
 from app.ollama_client import OllamaClient
 from app.prompts import PLANNER_PROMPT, FINAL_ANSWER_PROMPT
@@ -24,12 +26,11 @@ class Agent:
             task=task,
             context=json.dumps(context or {}, indent=2, sort_keys=True),
         )
-        response = await self.llm.generate(prompt)
+        response = await self.llm.generate(prompt, schema=AgentPlan.model_json_schema())
         try:
-            data = json.loads(response)
-            return AgentPlan(**data)
-        except Exception as e:
-            raise ValueError(f"Qwen returned an invalid plan: {response}") from e
+            return AgentPlan.model_validate_json(response)
+        except ValidationError as exc:
+            raise ValueError("The local model returned an invalid task plan.") from exc
 
     async def execute_plan(self, run_id: str, plan: AgentPlan) -> list:
         results = []
@@ -65,8 +66,14 @@ class Agent:
         return results
 
     async def generate_final_answer(self, task: str, results: list) -> str:
+        evidence = []
+        for step in results:
+            result = step["result"]
+            # The report tool wraps records already returned by retrieval.
+            if step["tool"] == "report_generator" and isinstance(result, dict):
+                result = {key: value for key, value in result.items() if key != "records"}
+            evidence.append({"tool": step["tool"], "result": result})
         prompt = FINAL_ANSWER_PROMPT.format(
-            task=task,
-            results=json.dumps(results, indent=2),
+            task=task, results=json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
         )
         return await self.llm.generate(prompt)

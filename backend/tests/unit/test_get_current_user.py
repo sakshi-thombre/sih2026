@@ -165,13 +165,13 @@ async def test_auth_rejection_raises_unauthorized() -> None:
 
 
 @pytest.mark.anyio
-async def test_auth_transport_error_raises_unauthorized() -> None:
+async def test_auth_transport_error_raises_service_unavailable() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused", request=request)
 
     db = make_db(handler)
 
-    with pytest.raises(UnauthorizedError):
+    with pytest.raises(ServiceUnavailableError):
         await get_current_user(token="any-jwt", db=db)
 
 
